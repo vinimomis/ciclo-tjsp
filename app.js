@@ -226,7 +226,41 @@ function notifCard() {
     '<div class="grid2"><div class="field"><label for="nTime">Horário</label><input id="nTime" type="time" value="' + esc(n.time) + '" data-act="ntime"></div>' +
     '<div class="field"><label>&nbsp;</label>' + (n.on && perm === 'granted' ? '<button class="btn plain" style="width:100%" data-act="noff">Desligar</button>' : '<button class="btn solid" style="width:100%" data-act="non">Ligar avisos</button>') + '</div></div>' +
     (n.on && perm === 'granted' ? '<div style="margin-top:10px"><button class="btn plain" data-act="ntest">Enviar um aviso de teste</button></div>' : '') +
+    (n.on && perm === 'granted' ? pushBox() : '') +
     (perm === 'denied' ? '<div class="note" style="margin-top:10px">Para liberar: toque no cadeado ao lado do endereço, Permissões, Notificações, Permitir.</div>' : '');
+}
+/* Envio por GitHub Actions (Web Push). As chaves são geradas aqui no aparelho; a chave privada só vai para o seu segredo no GitHub. */
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const u8 = b => { const p = '='.repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+async function pushKeys() {
+  try { const k = JSON.parse(localStorage.getItem('ciclo-push') || 'null'); if (k && k.pub && k.priv) return k; } catch (e) {}
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const k = { pub: b64u(await crypto.subtle.exportKey('raw', kp.publicKey)), priv: (await crypto.subtle.exportKey('jwk', kp.privateKey)).d };
+  localStorage.setItem('ciclo-push', JSON.stringify(k)); return k;
+}
+async function pushSetup() {
+  try {
+    if (!NSUP || !('PushManager' in window)) throw new Error('Este navegador não suporta push.');
+    const reg = await navigator.serviceWorker.ready, k = await pushKeys();
+    const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe();
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: u8(k.pub) });
+    ui.pushCode = JSON.stringify({ sub: sub.toJSON(), pub: k.pub, priv: k.priv }); ui.pushErr = '';
+  } catch (e) { ui.pushCode = ''; ui.pushErr = String(e && e.message || e); }
+  ui.keepScroll = true; render();
+}
+async function pushOff() {
+  try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch (e) {}
+  ui.pushCode = ''; ui.keepScroll = true; render();
+}
+function pushBox() {
+  if (!('PushManager' in window)) return '';
+  return '<div class="sec" style="margin:16px 0 6px">Horário exato (opcional)</div>' +
+    '<p class="mut" style="margin:0 0 10px;font-size:13px">O GitHub manda o aviso todo dia às 06:00 (Brasília), mesmo com o app fechado. Precisa colar um código uma vez no repositório.</p>' +
+    (ui.pushErr ? '<div class="note">' + esc(ui.pushErr) + '</div>' : '') +
+    (ui.pushCode ? '<div class="field"><label for="pcode">Código (cole inteiro no segredo PUSH_CONFIG)</label><textarea id="pcode" readonly rows="4" style="width:100%;font:12px monospace;border-radius:10px;border:1px solid var(--line);background:var(--surface-2);color:var(--fg);padding:8px">' + esc(ui.pushCode) + '</textarea></div>' +
+      '<div class="actions" style="margin-top:8px"><button class="btn solid" style="flex:1" data-act="pushcopy">Copiar código</button><button class="btn plain" data-act="pushoff">Cancelar envio</button></div>' +
+      '<ol style="font-size:13px;padding-left:18px;margin:12px 0 0"><li>No GitHub: repositório ciclo-tjsp, Settings, Secrets and variables, Actions, New repository secret.</li><li>Nome: <b>PUSH_CONFIG</b>. Valor: o código copiado.</li><li>Em Actions, workflow "Aviso diário", Run workflow, para testar.</li></ol>'
+     : '<button class="btn plain" data-act="pushsetup">Gerar código do envio</button>');
 }
 function rotSummary(dow) {
   if (dow === 0) return 'Domingo: descanso de estudo. Às 18:00, 30 min para planejar a semana.';
@@ -432,8 +466,11 @@ document.addEventListener('click', ev => {
   else if (act === 'reset0') { ui.confirmReset = false; render(); }
   else if (act === 'reset2') { S = defaults(); ui.confirmReset = false; save(); render(); }
   else if (act === 'non') enableNotif();
-  else if (act === 'noff') { S.notif.on = false; save(); ui.keepScroll = true; render(); }
+  else if (act === 'noff') { S.notif.on = false; save(); pushOff(); }
   else if (act === 'ntest') showDaily(true);
+  else if (act === 'pushsetup') pushSetup();
+  else if (act === 'pushoff') pushOff();
+  else if (act === 'pushcopy') { const t = $('#pcode'); if (t) { t.select(); (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).catch(() => document.execCommand('copy')); b.textContent = 'Copiado'; } }
   else if (act === 'export') exportBackup();
   else if (act === 'import') importBackup();
 });

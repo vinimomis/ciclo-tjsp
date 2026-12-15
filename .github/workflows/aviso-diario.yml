@@ -1,0 +1,16 @@
+name: Aviso diário
+on:
+  schedule:
+    - cron: '0 9 * * *'   # 09:00 UTC = 06:00 em Brasília. O GitHub pode atrasar alguns minutos.
+  workflow_dispatch:
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/send-push.js
+        env:
+          PUSH_CONFIG: ${{ secrets.PUSH_CONFIG }}

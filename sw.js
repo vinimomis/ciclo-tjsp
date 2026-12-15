@@ -1,4 +1,4 @@
-const V = 'ciclo-v1';
+const V = 'ciclo-v2';
 const FILES = ['./', './index.html', './style.css', './data.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
@@ -20,6 +20,20 @@ async function daily() {
   s.last = ymd(n);
   await c.put('./__estado.json', new Response(JSON.stringify(s), { headers: { 'content-type': 'application/json' } }));
 }
+/* Push vazio vindo do GitHub Actions: monta o aviso com o estado salvo pelo app. */
+async function fromPush() {
+  const c = await caches.open('ciclo-estado'), r = await c.match('./__estado.json'), n = new Date();
+  let title = 'Hoje no Ciclo TJSP', body = 'Abra o app para ver o bloco da vez.';
+  if (r) {
+    const s = await r.json();
+    const left = Math.round((new Date(s.prova + 'T12:00:00') - new Date(ymd(n) + 'T12:00:00')) / 864e5);
+    if (left > 0) title += ' · faltam ' + left + ' dias';
+    body = s.block + '\n' + s.rot[n.getDay()];
+    s.last = ymd(n); await c.put('./__estado.json', new Response(JSON.stringify(s), { headers: { 'content-type': 'application/json' } }));
+  }
+  await self.registration.showNotification(title, { body, tag: 'ciclo-diario', icon: './icon-192.png', badge: './icon-192.png', renotify: true });
+}
+self.addEventListener('push', e => e.waitUntil(fromPush()));
 self.addEventListener('periodicsync', e => { if (e.tag === 'aviso-diario') e.waitUntil(daily()); });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
