@@ -19,7 +19,7 @@ const dmy = d => dm(d) + '/' + d.getFullYear();
 const today = () => parse(ymd(new Date()));
 
 function defaults() {
-  return { v: 2, pos: 0, done: {}, rev: {}, log: [], meta: {},
+  return { v: 2, t: 0, pos: 0, done: {}, rev: {}, log: [], meta: {},
     notif: { on: false, time: '06:00', last: '' },
     cfg: { start: '2026-11-16', prova: '2027-03-14', dias: 6, h1: 1, h2: 2, h3: 3, hPost: 3, f2: 5, f3: 9 } };
 }
@@ -41,9 +41,95 @@ function migrate(n) {
 }
 try { const raw = localStorage.getItem(LS); if (raw) S = migrate(JSON.parse(raw)); } catch (e) {}
 
-function save() {
+function save(keepT) {
+  if (!keepT) S.t = Date.now();
   try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) { storeNote = 'Não consegui salvar neste aparelho (armazenamento cheio ou bloqueado).'; }
   syncSnap();
+  syncSoon();
+}
+
+/* ---------- sincronização entre aparelhos (Gist privado do GitHub) ---------- */
+const SYNC_LS = 'ciclo-sync', SYNC_FILE = 'ciclo-tjsp.json';
+let SY = (() => { try { return JSON.parse(localStorage.getItem(SYNC_LS) || 'null') || {}; } catch (e) { return {}; } })();
+let syncMsg = '', syncBusy = false, syncAgain = false, syncTimer = null;
+const syncOn = () => !!(SY.token && SY.gist);
+const saveSY = () => { try { localStorage.setItem(SYNC_LS, JSON.stringify(SY)); } catch (e) {} };
+const shared = s => ({ v: s.v, t: s.t, pos: s.pos, done: s.done, rev: s.rev, log: s.log, meta: s.meta, cfg: s.cfg });
+async function gh(path, method, body) {
+  const r = await fetch('https://api.github.com' + path, {
+    method: method || 'GET', cache: 'no-store',
+    headers: Object.assign({ Authorization: 'Bearer ' + SY.token, Accept: 'application/vnd.github+json' }, body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+const syncErr = e => (e && (e.status === 401 || e.status === 403) ? 'O GitHub recusou o token. Gere outro (com permissão "gist") e ligue de novo.' : 'Sem conexão com o GitHub agora. Tento de novo depois.');
+function applyRemote(r) {
+  try { localStorage.setItem('ciclo-tjsp-prev', JSON.stringify(S)); } catch (e) {}
+  const notif = S.notif;
+  S = migrate(Object.assign({}, r, { notif })); S.t = r.t || 0;
+  save(true); ui.keepScroll = true; render();
+}
+async function syncNow() {
+  if (!syncOn()) return;
+  if (syncBusy) { syncAgain = true; return; }
+  syncBusy = true;
+  try {
+    const g = await gh('/gists/' + SY.gist), f = g.files && g.files[SYNC_FILE];
+    const remote = f && f.content ? JSON.parse(f.content) : null;
+    if (remote && (remote.t || 0) > (S.t || 0)) { applyRemote(remote); syncMsg = 'Dados mais novos baixados da nuvem.'; }
+    else if (!remote || (S.t || 0) > (remote.t || 0)) {
+      await gh('/gists/' + SY.gist, 'PATCH', { files: { [SYNC_FILE]: { content: JSON.stringify(shared(S)) } } });
+      syncMsg = 'Salvo na nuvem.';
+    } else syncMsg = 'Tudo em dia.';
+    SY.last = Date.now(); saveSY();
+  } catch (e) { syncMsg = syncErr(e); }
+  syncBusy = false;
+  if (ui.tab === 'cic') { ui.keepScroll = true; render(); }
+  if (syncAgain) { syncAgain = false; syncSoon(); }
+}
+function syncSoon() { if (!syncOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 1500); }
+async function syncSetup(token) {
+  token = (token || '').trim();
+  if (!token) { syncMsg = 'Cole o token do GitHub primeiro.'; render(); return; }
+  SY = { token };
+  try {
+    let gist = null;
+    for (let p = 1; p <= 5 && !gist; p++) {
+      const list = await gh('/gists?per_page=100&page=' + p);
+      gist = list.find(g => g.files && g.files[SYNC_FILE]) || null;
+      if (list.length < 100) break;
+    }
+    if (!gist) {
+      if (!S.t) S.t = Date.now();
+      gist = await gh('/gists', 'POST', { description: 'Ciclo TJSP: progresso (não apague)', public: false, files: { [SYNC_FILE]: { content: JSON.stringify(shared(S)) } } });
+      SY.gist = gist.id; SY.last = Date.now(); saveSY(); save(true);
+      syncMsg = 'Sincronização ligada. Seu progresso foi enviado para a nuvem.'; render(); return;
+    }
+    const g = await gh('/gists/' + gist.id), f = g.files[SYNC_FILE];
+    const remote = f && f.content ? JSON.parse(f.content) : null;
+    SY.gist = gist.id; SY.last = Date.now(); saveSY();
+    const nr = remote && remote.log ? remote.log.length : 0, nl = S.log.length;
+    if (remote && nr && nl && JSON.stringify(shared(remote).log) !== JSON.stringify(S.log)) {
+      const useCloud = confirm('Já existe progresso na nuvem (' + nr + ' blocos registrados). Neste aparelho há ' + nl + '.\n\nOK = usar o da nuvem (o deste aparelho é guardado como cópia).\nCancelar = enviar o deste aparelho e substituir o da nuvem.');
+      if (useCloud) { applyRemote(remote); syncMsg = 'Sincronização ligada. Usando o progresso da nuvem.'; }
+      else { S.t = Date.now(); save(true); await syncNow(); syncMsg = 'Sincronização ligada. O progresso deste aparelho foi para a nuvem.'; }
+    } else if (remote && nr && !nl) { applyRemote(remote); syncMsg = 'Sincronização ligada. Progresso baixado da nuvem.'; }
+    else { if (!S.t) S.t = Date.now(); save(); await syncNow(); syncMsg = 'Sincronização ligada.'; }
+    render();
+  } catch (e) { SY = {}; saveSY(); syncMsg = syncErr(e); render(); }
+}
+function syncOff() { SY = {}; saveSY(); syncMsg = 'Sincronização desligada neste aparelho. Seus dados continuam aqui.'; render(); }
+const fmtT = t => { const d = new Date(t); return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+function syncCard() {
+  const msg = syncMsg ? '<div class="note" style="margin-bottom:10px">' + esc(syncMsg) + '</div>' : '';
+  if (syncOn()) return msg + '<p style="margin:0 0 10px;font-size:13px"><b>Ligada.</b> Cada marcação é salva na nuvem e aparece nos seus outros aparelhos' + (SY.last ? ' · última vez: ' + fmtT(SY.last) : '') + '.</p>' +
+    '<div class="actions"><button class="btn plain" style="flex:1" data-act="syncnow">Sincronizar agora</button><button class="btn plain" style="flex:1" data-act="syncoff">Desligar</button></div>';
+  return msg + '<p class="mut" style="margin:0 0 10px;font-size:13px">Ligue uma vez em cada aparelho e o progresso fica igual no celular e no PC. Ele é guardado num Gist privado da sua conta do GitHub.</p>' +
+    '<ol style="margin:0 0 10px 18px;padding:0;font-size:13px"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=Ciclo+TJSP" target="_blank" rel="noopener">Abra esta página do GitHub</a> e gere o token (classic) com só a permissão <b>gist</b>.</li><li>Copie o token e cole abaixo. Ele fica só neste aparelho.</li></ol>' +
+    '<div class="field"><label for="stoken">Token do GitHub</label><input id="stoken" type="password" autocomplete="off" placeholder="ghp_..."></div>' +
+    '<button class="btn solid" style="width:100%" data-act="syncon">Ligar sincronização</button>';
 }
 
 /* ---------- cálculos ---------- */
@@ -319,8 +405,9 @@ function viewCic() {
     num('dias', 'Dias de estudo por semana', c.dias, 1, 7) + num('h1', 'Horas/dia, fase 1', c.h1, 0, 12) + num('h2', 'Horas/dia, fase 2', c.h2, 0, 12) + num('h3', 'Horas/dia, fase 3', c.h3, 0, 12) +
     num('hPost', 'Horas/dia, pós-prova', c.hPost, 0, 12) + num('f2', 'Fase 2 começa na semana', c.f2, 1, 52) + num('f3', 'Fase 3 começa na semana', c.f3, 1, 52) + '</div></div>' +
     '<div class="sec">Siglas das fontes</div><div class="card" style="font-size:13px"><b>PF-ESC</b> curso Escrivão PF · <b>DIR</b> Matérias de Direito comuns · <b>COM</b> Matérias comuns · <b>PCSP</b> Escrivão PC SP · <b>GRATIS</b> fora do AlfaCon (Planalto e site do TJSP).</div>' +
+    '<div class="sec">Sincronizar aparelhos</div><div class="card">' + syncCard() + '</div>' +
     '<div class="sec">Dados</div><div class="card">' + (storeNote ? '<div class="note">' + esc(storeNote) + '</div>' : '') +
-    '<p class="mut" style="margin:0 0 10px;font-size:13px">Seu progresso fica salvo só neste aparelho. Se trocar de celular ou limpar os dados do navegador, ele se perde: use o backup abaixo.</p>' +
+    '<p class="mut" style="margin:0 0 10px;font-size:13px">' + (syncOn() ? 'O progresso fica neste aparelho e também na nuvem. O backup abaixo é uma cópia extra.' : 'Seu progresso fica salvo só neste aparelho. Se trocar de celular ou limpar os dados do navegador, ele se perde: ligue a sincronização acima ou use o backup abaixo.') + '</p>' +
     '<div class="actions" style="margin-bottom:12px"><button class="btn plain" style="flex:1" data-act="export">Exportar backup</button><button class="btn plain" style="flex:1" data-act="import">Importar backup</button></div>' +
     (ui.confirmReset ? '<div class="note">Isso apaga todo o progresso e o registro. Tem certeza?</div><div class="actions"><button class="btn danger" data-act="reset2">Apagar tudo</button><button class="btn plain" data-act="reset0">Cancelar</button></div>' : '<button class="btn danger" data-act="reset1">Apagar progresso e recomeçar</button>') + '</div>';
 }
@@ -471,6 +558,9 @@ document.addEventListener('click', ev => {
   else if (act === 'pushsetup') pushSetup();
   else if (act === 'pushoff') pushOff();
   else if (act === 'pushcopy') { const t = $('#pcode'); if (t) { t.select(); (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).catch(() => document.execCommand('copy')); b.textContent = 'Copiado'; } }
+  else if (act === 'syncon') { const t = $('#stoken'); syncSetup(t && t.value); }
+  else if (act === 'syncnow') { syncMsg = 'Sincronizando...'; render(); syncNow(); }
+  else if (act === 'syncoff') syncOff();
   else if (act === 'export') exportBackup();
   else if (act === 'import') importBackup();
 });
@@ -497,8 +587,10 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') closeSheet();
   if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('[role=button][data-act]')) { ev.preventDefault(); ev.target.click(); }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDue(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkDue(); syncNow(); } });
+window.addEventListener('online', () => syncNow());
 
 /* ---------- início ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => { syncSnap(); checkDue(); }).catch(() => {});
 render();
+syncNow();
