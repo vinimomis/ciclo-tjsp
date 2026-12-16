@@ -276,7 +276,7 @@ function blockLine() {
 }
 const SNAP = './__estado.json';
 function snapObj() {
-  return { on: !!(S.notif.on && NSUP && Notification.permission === 'granted'), time: S.notif.time, last: S.notif.last, block: blockLine(), rot: [0, 1, 2, 3, 4, 5, 6].map(rotSummary), prova: S.cfg.prova };
+  return { on: !!(S.notif.on && NSUP && Notification.permission === 'granted'), time: S.notif.time, last: S.notif.last, block: blockLine(), rot: [0, 1, 2, 3, 4, 5, 6].map(rotSummary), agenda: [0, 1, 2, 3, 4, 5, 6].map(d => ROT[d === 0 ? 'dom' : d === 6 ? 'sab' : 'sem'].map(r => [r[0], r[2]])), prova: S.cfg.prova };
 }
 async function syncSnap() {
   if (!('caches' in window)) return;
@@ -290,8 +290,8 @@ async function showDaily(test) {
   if (!NSUP || Notification.permission !== 'granted') return false;
   const n = new Date(), left = diffDays(parse(S.cfg.prova), today());
   const reg = await navigator.serviceWorker.ready;
-  await reg.showNotification((test ? 'Teste: ' : '') + 'Hoje no Ciclo TJSP' + (left > 0 ? ' · faltam ' + left + ' dias' : ''), {
-    body: blockLine() + '\n' + rotSummary(n.getDay()), tag: 'ciclo-diario', icon: './icon-192.png', badge: './icon-192.png', renotify: true });
+  const ps = partes(snapObj(), n);
+  for (const p of ps) await reg.showNotification((test ? 'Teste: ' : '') + p.title, { body: p.body, tag: p.tag, icon: './icon-192.png', badge: './icon-192.png', renotify: true });
   if (!test) { S.notif.last = ymd(n); save(); }
   return true;
 }
