@@ -1,5 +1,5 @@
 importScripts('./notif.js');
-const V = 'ciclo-v3';
+const V = 'ciclo-v4';
 const FILES = ['./', './index.html', './style.css', './data.js', './app.js', './notif.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
